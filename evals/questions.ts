@@ -20,6 +20,12 @@ export type Split = "dev" | "heldout";
 export interface Gold {
   doc: string; // path inside the docs folder, e.g. "concepts/configuration/configmap.md"
   evidence: string; // sentence/phrase that must appear in the chunk
+  /**
+   * Only for MULTI-SOURCE questions (answer is split across pages). A hit needs the top
+   * results to cover EVERY group: e.g. one chunk from group "deployment" AND one from
+   * group "statefulset". Within a group, any one gold is enough.
+   */
+  group?: string;
 }
 export interface Question {
   id: string;
@@ -35,7 +41,7 @@ const Q = (q: string, kind: Kind, gold: Gold[]): Question => {
   n += 1;
   return { id: `q${String(n).padStart(2, "0")}`, q, kind, split: dev(n), gold };
 };
-const G = (doc: string, evidence: string): Gold => ({ doc, evidence });
+const G = (doc: string, evidence: string, group?: string): Gold => (group ? { doc, evidence, group } : { doc, evidence });
 
 export const QUESTIONS: Question[] = [
   Q("A pod keeps failing to start and the wait between restarts keeps growing. What is that status called?", "paraphrase",
@@ -113,4 +119,71 @@ export const QUESTIONS: Question[] = [
     [G("setup/production-environment/tools/kubeadm/create-cluster-kubeadm.md", "specify the `--cri-socket` argument to `kubeadm`")]),
   Q("What does .spec.progressDeadlineSeconds denote in a Deployment?", "exact",
     [G("concepts/workloads/controllers/deployment.md", "`.spec.progressDeadlineSeconds` denotes the")]),
+];
+
+/**
+ * ---- Questions written by the USER (ids u01..), in their own words ----
+ * Written before seeing the docs, so they carry less of the "writer already knew the
+ * answer" bias that the q01-q37 set has. Labels were proposed by Claude from the real
+ * docs and approved by the user. Split rule is the same fixed rule: every 3rd -> heldout.
+ */
+let un = 0;
+const U = (q: string, kind: Kind, gold: Gold[]): Question => {
+  un += 1;
+  return { id: `u${String(un).padStart(2, "0")}`, q, kind, split: dev(un), gold };
+};
+QUESTIONS.push(
+  U("What is an ephemeral container and when would you use one?", "natural",
+    [G("concepts/workloads/pods/ephemeral-containers.md", "a special type of container that runs temporarily in an existing")]),
+  U("What is a PodDisruptionBudget?", "exact",
+    [G("concepts/workloads/pods/disruptions.md", "A PDB limits the number of Pods of a replicated application that are down simultaneously from voluntary disruptions")]),
+  // MULTI-SOURCE, WEAK EVIDENCE: no page compares the two directly. The statefulset page only
+  // says a Deployment "may be better suited" for stateless needs. A miss here is weak evidence.
+  U("What is the difference between a Deployment and a StatefulSet?", "natural", [
+    G("concepts/workloads/controllers/statefulset.md", "StatefulSet is the workload API object used to manage stateful applications", "statefulset"),
+    G("concepts/workloads/controllers/statefulset.md", "may be better suited to your stateless needs", "statefulset"),
+    G("concepts/workloads/controllers/deployment.md", "provides declarative updates for", "deployment"),
+  ]),
+  U("How does soft pod anti-affinity differ from hard pod anti-affinity during scheduling?", "paraphrase",
+    [G("concepts/scheduling-eviction/assign-pod-node.md", "The scheduler can't schedule the Pod unless the rule is met")]),
+  // MULTI-SOURCE: three valid pages. A hit needs one chunk about `replace` AND one about `apply`.
+  U("What is the difference between kubectl replace and kubectl apply?", "exact", [
+    G("tasks/manage-kubernetes-objects/imperative-config.md", "You can use `kubectl replace -f` to update a live object", "replace"),
+    G("concepts/overview/working-with-objects/object-management.md", "The imperative `replace` command replaces the existing", "replace"),
+    G("tasks/manage-kubernetes-objects/declarative-config.md", "using `kubectl apply` to recursively create and update those objects", "apply"),
+    G("concepts/overview/working-with-objects/object-management.md", "kubectl apply -f configs/", "apply"),
+  ]),
+  U("How do I run a one-off debug pod that shares the process namespace of a crashed container?", "natural",
+    [G("tasks/debug/debug-application/debug-running-pod.md", "The `--target` parameter targets the process namespace of another container")]),
+  U("How do I rotate client certificates managed by kubeadm before they expire?", "paraphrase",
+    [G("tasks/administer-cluster/kubeadm/kubeadm-certs.md", "You can renew your certificates manually at any time with the `kubeadm certs renew` command")]),
+  U("What does terminationGracePeriodSeconds do if a container ignores SIGTERM?", "exact",
+    [G("concepts/workloads/pods/pod-termination.md", "The container runtime sends `SIGKILL` to any processes still running in any container in the Pod")]),
+  U("Which field on a Service preserves the client's original source IP address instead of performing SNAT?", "paraphrase",
+    [G("tutorials/services/source-ip.md", "If you set `service.spec.externalTrafficPolicy` to the value `Local`")]),
+  U("What does the topologySpreadConstraints field whenUnsatisfiable: DoNotSchedule enforce?", "exact",
+    [G("concepts/scheduling-eviction/topology-spread-constraints.md", "if you select `whenUnsatisfiable: DoNotSchedule`, then `maxSkew` defines the")]),
+  U("How does Kubernetes handle DNS resolution for a headless Service?", "natural",
+    [G("concepts/services-networking/dns-pod-service.md", "this resolves to the set of IPs of all of the Pods selected by the Service")]),
+);
+
+/**
+ * ABSTENTION questions (user-written): the docs contain NO answer, so the right behavior is
+ * "I don't know". Recall@5 cannot score these. They are tested later, on the agent.
+ * `absentTerms` lets the validator PROVE the answer is not in the library.
+ */
+export interface AbstainQuestion { id: string; q: string; absentTerms: string[] }
+export const ABSTAIN_QUESTIONS: AbstainQuestion[] = [
+  { id: "a01", q: "Which third-party CNI plugin gives the lowest network latency on bare-metal clusters?", absentTerms: ["lowest latency", "lowest network latency"] },
+  { id: "a02", q: "How do I configure AWS IAM Roles for Service Accounts (IRSA) on an EKS cluster?", absentTerms: ["IRSA", "IAM Roles for Service Accounts"] },
+  { id: "a03", q: "What is the exact maximum number of Pods per node supported by GKE Autopilot?", absentTerms: ["GKE Autopilot", "Autopilot cluster", "Autopilot mode"] },
+];
+
+/**
+ * NEEDS-`reference/` questions: the answer lives only in docs/reference, which the core
+ * library does not index. Scored in a separate experiment (core vs core+reference).
+ */
+export const REFERENCE_QUESTIONS: Question[] = [
+  { id: "r01", q: "What is the difference between a Role and a ClusterRole?", kind: "natural", split: "dev",
+    gold: [G("reference/access-authn-authz/rbac.md", "A Role always sets permissions within a particular")] },
 ];
